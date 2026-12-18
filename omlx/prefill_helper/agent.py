@@ -115,7 +115,7 @@ def _identity(address: str, port: int) -> dict[str, Any] | None:
 
 
 def _local_link(address: str) -> tuple[str, int | None]:
-    """("wifi" or "ethernet", negotiated Mbit/s) of the route to *address*."""
+    """("wifi", "thunderbolt" or "ethernet", negotiated Mbit/s) of the route to *address*."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             # No packet is sent; this only asks for the route's source address.
@@ -128,6 +128,9 @@ def _local_link(address: str) -> tuple[str, int | None]:
         if item.address == source:
             if item.interface in local.wifi_interfaces:
                 return "wifi", None
+            if item.interface in local.thunderbolt_interfaces:
+                # A Thunderbolt Bridge reports "media: autoselect".
+                return "thunderbolt", local.media_speeds.get(item.interface)
             return "ethernet", local.media_speeds.get(item.interface)
     return "ethernet", None
 
@@ -216,8 +219,13 @@ def _fastest_link(target: AgentTarget) -> AgentTarget:
             current = _slower(target.speed_mbps, helper_speed)
         for address in addresses:
             kind, speed = _local_link(address)
-            if kind != "wifi" and address != target.address:
-                candidates.append((_slower(speed, helper_speed), address))
+            if kind == "wifi" or address == target.address:
+                continue
+            if kind == "thunderbolt" and speed is None:
+                # No speed of this Mac's own for the bridge; the helper's
+                # end of the cable is the measurement there is.
+                speed = helper_speed
+            candidates.append((_slower(speed, helper_speed), address))
         if link in cables:
             for interface, speed in ports.items():
                 address = f"{link['link_local']}%{interface}"

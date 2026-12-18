@@ -2027,6 +2027,71 @@ def test_a_helper_daemon_moves_to_a_faster_wired_link(monkeypatch):
     assert agent._fastest_link(lan) is lan
 
 
+def test_a_thunderbolt_bridge_route_is_scored_by_the_helper_speed(monkeypatch):
+    # A Thunderbolt Bridge reports "media: autoselect" in ifconfig, so the
+    # Mac has no speed of its own for the route and the candidate is scored
+    # with the helper's reported end of the cable.
+    local = SimpleNamespace(
+        addresses=(
+            SimpleNamespace(address="192.168.50.2", interface="bridge0"),
+            SimpleNamespace(address="10.0.0.99", interface="en0"),
+        ),
+        wifi_interfaces=frozenset({"en0"}),
+        thunderbolt_interfaces=frozenset({"bridge0"}),
+        media_speeds={},
+    )
+    monkeypatch.setattr(agent, "probe_host_interfaces", lambda host: local)
+
+    class Probe:
+        def __init__(self):
+            self.source = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def connect(self, address, _port=0):
+            self.source = (
+                "192.168.50.2" if address[0].startswith("192.168.50.") else "10.0.0.99"
+            )
+
+        def getsockname(self):
+            return (self.source, 0)
+
+    real = agent.socket
+    monkeypatch.setattr(
+        agent,
+        "socket",
+        SimpleNamespace(
+            socket=lambda *args: Probe(),
+            AF_INET=real.AF_INET,
+            SOCK_DGRAM=real.SOCK_DGRAM,
+        ),
+    )
+    assert agent._local_link("192.168.50.1") == ("thunderbolt", None)
+    assert agent._local_link("10.0.0.167") == ("wifi", None)
+
+    target = agent.AgentTarget(
+        "gpu", "gpu-box", "10.0.0.167", "wifi", 8851, _KEY, speed_mbps=None
+    )
+    links = [{"ipv4": ["192.168.50.1/24"], "link_local": "fe80::t", "mbps": 40000}]
+    monkeypatch.setattr(agent, "remote_info", lambda t: {"links": links})
+    tried = []
+
+    def connect(t, timeout):
+        tried.append(t.address)
+        if t.address != "192.168.50.1":
+            raise launcher.LaunchError("no route")
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(agent, "_connect", connect)
+    moved = agent._fastest_link(target)
+    assert (moved.address, moved.speed_mbps) == ("192.168.50.1", 40000)
+    assert tried == ["192.168.50.1"]
+
+
 def test_helper_daemon_checks_and_layers_over_two_gpus(monkeypatch, caplog):
     # The first GPU also holds the shared tensors; each keeps 8 GiB spare.
     gib = 1 << 30
